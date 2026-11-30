@@ -324,7 +324,10 @@ textarea.body-in { min-height: 40dvh; line-height: 1.55; resize: none; overflow:
 .doc h1 { font: 400 32px/1.15 "DM Serif Display", Georgia, serif; letter-spacing: -0.02em; margin: 16px 0 8px; }
 .doc h2 { font-size: 20px; margin: 20px 0 6px; }
 .doc h3 { font-size: 17px; margin: 16px 0 4px; }
-.doc ul { padding-left: 20px; margin: 8px 0; }
+.doc ul, .doc ol { padding-left: 24px; margin: 8px 0; }
+.doc li > ul, .doc li > ol { margin: 4px 0; }
+.doc pre { max-width: 100%; overflow-x: auto; white-space: pre; overflow-wrap: normal; background: var(--paper); padding: 12px; border-radius: 8px; }
+.doc pre code { padding: 0; background: none; white-space: inherit; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
 .doc li.task { list-style: none; margin-left: -20px; padding: 3px 0; }
 .doc li.task label { display: flex; min-height: 44px; padding: 8px 0; gap: 10px; align-items: flex-start; cursor: pointer; }
 .doc li.task input { width: 22px; height: 22px; margin: 1px 0 0; accent-color: var(--ink); flex: none; cursor: pointer; }
@@ -845,27 +848,46 @@ function taskParts(text) {
   return { title: s ? body.slice(0, s.index).trim() : body.trim(), when: s ? niceSched(s[1]) : "", priority: p ? p[1].toLowerCase() : "" };
 }
 function render(md) {
-  const out = []; let list = false; let para = [];
+  const out = [], lists = []; let para = [], fence = null, code = [];
   const flush = () => { if (para.length) { out.push("<p>" + para.map(inline).join("<br>") + "</p>"); para = []; } };
-  const close = () => { if (list) { out.push("</ul>"); list = false; } };
+  const close = () => { const l = lists.pop(); if (l) out.push("</li></" + l.tag + ">"); };
+  const closeAll = () => { while (lists.length) close(); };
+  const emitCode = () => { out.push("<pre><code>" + esc(code.join("\n")) + "</code></pre>"); code = []; };
   md.split("\n").forEach((line, i) => {
+    line = line.replace(/\r$/, "");
     let m;
-    // HTML comments are hidden markers (e.g. the journal's generated Activity section): never show them.
-    if (/^\s*<!--.*-->\s*$/.test(line)) return;
-    if ((m = /^(#{1,3})\s+(.*)$/.exec(line))) { flush(); close(); out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); return; }
-    if ((m = /^\s*[-*]\s+\[( |x|X)\]\s+(.*)$/.exec(line))) {
-      flush(); if (!list) { out.push("<ul>"); list = true; }
-      const checked = m[1] !== " ";
-      // Show the task's words with its date and priority as plain labels, never the stored codes.
-      const t = taskParts(m[2]);
-      out.push(`<li class="task${checked ? " checked" : ""}"><label><input type="checkbox" data-line="${i}" ${checked ? "checked" : ""}><span>${inline(t.title)}${t.when ? ` <span class="when">${esc(t.when)}</span>` : ""}${t.priority ? ` <span class="pri-badge">${esc(PRIORITY_LABEL[t.priority])}</span>` : ""}</span></label></li>`);
+    if (fence) {
+      const end = /^\s*(\x60{3,}|~{3,})\s*$/.exec(line);
+      if (end && end[1][0] === fence[0] && end[1].length >= fence.length) { emitCode(); fence = null; }
+      else code.push(line);
       return;
     }
-    if ((m = /^\s*[-*]\s+(.*)$/.exec(line))) { flush(); if (!list) { out.push("<ul>"); list = true; } out.push("<li>" + inline(m[1]) + "</li>"); return; }
-    if (!line.trim()) { flush(); close(); return; }
-    close(); para.push(line);
+    if ((m = /^\s*(\x60{3,}|~{3,}).*$/.exec(line))) { flush(); closeAll(); fence = m[1]; return; }
+    if (/^\s*<!--.*-->\s*$/.test(line)) return;
+    if ((m = /^(#{1,6})\s+(.*)$/.exec(line))) { flush(); closeAll(); out.push("<h" + m[1].length + ">" + inline(m[2]) + "</h" + m[1].length + ">"); return; }
+    if ((m = /^([ \t]*)([-*+]|\d+[.)])\s+(.*)$/.exec(line))) {
+      flush();
+      const indent = m[1].replace(/\t/g, "    ").length;
+      const tag = /^\d/.test(m[2]) ? "ol" : "ul";
+      while (lists.length && lists[lists.length - 1].indent > indent) close();
+      let top = lists[lists.length - 1];
+      if (top && top.indent === indent && top.tag !== tag) { close(); top = lists[lists.length - 1]; }
+      if (!top || top.indent < indent) {
+        out.push("<" + tag + (tag === "ol" ? ' start="' + Number.parseInt(m[2], 10) + '"' : "") + ">");
+        lists.push({ indent, tag });
+      } else out.push("</li>");
+      const task = /^\[( |x|X)\]\s+(.*)$/.exec(m[3]);
+      if (task) {
+        const checked = task[1] !== " ", t = taskParts(task[2]);
+        out.push('<li class="task' + (checked ? ' checked' : '') + '"><label><input type="checkbox" data-line="' + i + '" ' + (checked ? 'checked' : '') + '><span>' + inline(t.title) + (t.when ? ' <span class="when">' + esc(t.when) + '</span>' : '') + (t.priority ? ' <span class="pri-badge">' + esc(PRIORITY_LABEL[t.priority]) + '</span>' : '') + '</span></label>');
+      } else out.push("<li>" + inline(m[3]));
+      return;
+    }
+    if (!line.trim()) { flush(); return; }
+    closeAll(); para.push(line);
   });
-  flush(); close();
+  if (fence) emitCode();
+  flush(); closeAll();
   return out.join("");
 }
 /** Tick or untick task line `i` of a note and save. */
